@@ -1,0 +1,206 @@
+package dev.local.qcyanc
+
+import android.app.Activity
+import android.app.StatusBarManager
+import android.bluetooth.BluetoothManager
+import android.content.ComponentName
+import android.graphics.Typeface
+import android.graphics.drawable.Icon
+import android.os.Build
+import android.os.Bundle
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import dev.local.qcyanc.ble.QcyScanner
+import dev.local.qcyanc.protocol.AncKind
+import dev.local.qcyanc.tile.AncTileService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+/** 初回設定と動作確認用の画面。普段はタイルだけ使えばよい。 */
+class MainActivity : Activity() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var statusText: TextView
+    private lateinit var permButton: Button
+    private lateinit var scanButton: Button
+    private lateinit var foundList: LinearLayout
+    private lateinit var logText: TextView
+    private var scanning = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        AncController.init(this)
+
+        val pad = dp(16)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        fun section(title: String) = root.addView(TextView(this).apply {
+            text = title
+            textSize = 18f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(20), 0, dp(6))
+        })
+        fun button(label: String, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            isAllCaps = false
+            setOnClickListener { onClick() }
+        }
+
+        statusText = TextView(this).apply { textSize = 15f }
+        root.addView(statusText)
+
+        section("1. 権限")
+        permButton = button("Bluetooth の権限を許可") {
+            requestPermissions(AncController.missingPermissions(this).toTypedArray(), REQ_PERM)
+        }
+        root.addView(permButton)
+
+        section("2. イヤホンを選ぶ")
+        root.addView(TextView(this).apply {
+            text = "イヤホンをケースから出して耳に装着し、QCY 公式アプリは閉じてから探してください。"
+        })
+        scanButton = button("イヤホンを探す") { startScan() }
+        root.addView(scanButton)
+        foundList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(foundList)
+
+        section("3. タイルを追加")
+        root.addView(TextView(this).apply {
+            text = "通知パネルを下まで引き出し、鉛筆 (編集) ボタンから「ANC」タイルをドラッグして追加します。"
+        })
+        if (Build.VERSION.SDK_INT >= 33) {
+            root.addView(button("クイック設定にタイルを追加") { requestAddTile() })
+        }
+
+        section("動作確認")
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (k in AncKind.entries) {
+            row.addView(button(k.label) { AncController.select(this, k) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        root.addView(row)
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(button("次へ (タイルと同じ)") { AncController.cycle(this) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row2.addView(button("状態を読む") { AncController.refresh(this) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        root.addView(row2)
+        root.addView(button("切断") { AncController.disconnect() })
+
+        section("通信ログ")
+        root.addView(TextView(this).apply {
+            text = "うまく動かないときは、このログをコピーして送ってください (長押しで選択)。"
+        })
+        root.addView(button("ログを消去") { AncController.clearLogs() })
+        logText = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setTextIsSelectable(true)
+        }
+        root.addView(logText)
+
+        setContentView(ScrollView(this).apply { addView(root, MATCH_PARENT, WRAP_CONTENT) })
+
+        scope.launch { AncController.ui.collect { renderStatus() } }
+        scope.launch { AncController.logs.collect { logText.text = it.joinToString("\n") } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        renderStatus()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        renderStatus()
+    }
+
+    private fun renderStatus() {
+        val p = AncController.prefs
+        val s = AncController.ui.value
+        val missing = AncController.missingPermissions(this)
+        permButton.isEnabled = missing.isNotEmpty()
+        permButton.text = if (missing.isEmpty()) "権限: 許可済み" else "Bluetooth の権限を許可"
+        scanButton.isEnabled = missing.isEmpty() && !scanning
+        statusText.text = buildString {
+            append("イヤホン: ")
+            append(p.deviceAddress?.let { "${p.deviceName ?: "名前なし"} ($it)" } ?: "未選択")
+            append("\n接続: ")
+            append(if (s.connected) "接続中 / ${s.protocolName}" else "未接続")
+            append("\n現在のモード: ${s.current ?: "不明"}")
+            if (s.busy) append("\n→ ${s.target?.label ?: ""} に切替中…")
+            s.error?.let { append("\n最後のエラー: $it") }
+            append("\nANC で送る値: ${p.preset(AncKind.ANC)} / 外音取り込み: ${p.preset(AncKind.TRANSPARENCY)}")
+        }
+    }
+
+    private fun startScan() {
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+        if (adapter == null || !adapter.isEnabled) {
+            toast("Bluetooth をオンにしてください")
+            return
+        }
+        scanning = true
+        renderStatus()
+        foundList.removeAllViews()
+        scanButton.text = "探しています…"
+        scope.launch {
+            val found = try {
+                QcyScanner.scan(adapter, 8_000, onFound = { f -> addFound(f) })
+            } catch (e: SecurityException) {
+                toast("権限がありません")
+                emptyList()
+            }
+            scanning = false
+            scanButton.text = "もう一度探す"
+            renderStatus()
+            if (found.isEmpty()) toast("QCY のイヤホンが見つかりませんでした")
+        }
+    }
+
+    private fun addFound(f: dev.local.qcyanc.ble.FoundEarbuds) {
+        val label = "${f.name ?: "名前なし"}\n${f.address}  vendor=0x%04x  RSSI ${f.rssi}".format(f.vendorId)
+        foundList.addView(Button(this).apply {
+            text = label
+            isAllCaps = false
+            setOnClickListener {
+                AncController.setDevice(this@MainActivity, f.device, f.name, f.vendorId)
+                toast("${f.name ?: f.address} を登録しました")
+                renderStatus()
+                AncController.refresh(this@MainActivity)
+            }
+        })
+    }
+
+    private fun requestAddTile() {
+        if (Build.VERSION.SDK_INT < 33) return
+        val sbm = getSystemService(StatusBarManager::class.java) ?: return
+        sbm.requestAddTileService(
+            ComponentName(this, AncTileService::class.java),
+            "ANC",
+            Icon.createWithResource(this, R.drawable.ic_tile_anc),
+            mainExecutor,
+        ) { result ->
+            if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) toast("タイルは追加済みです")
+        }
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val REQ_PERM = 1
+    }
+}
