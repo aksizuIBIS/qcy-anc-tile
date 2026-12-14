@@ -19,8 +19,10 @@ QCY MeloBuds 系イヤホンのノイズコントロールを、Android の通�
 ### B. GitHub Actions（PC に何も入れずに APK を作る）
 1. このフォルダを自分の GitHub リポジトリ（非公開で OK）に push
 2. Actions タブの「Build APK」が自動で走る（2〜4 分）
-3. 完了した実行の **Artifacts → qcy-anc-tile-apk** をダウンロードし、zip の中の `app-debug.apk` をスマホへ
-4. スマホで APK を開いてインストール（「提供元不明のアプリ」の許可が必要）
+3. ビルドが終わると、リポジトリの **Releases → 最新ビルド** に `qcy-anc-tile.apk` が置かれる
+   （URL は常に `https://github.com/<ユーザー名>/qcy-anc-tile/releases/latest`）
+4. スマホのブラウザで GitHub にログインした状態でその URL を開き、`qcy-anc-tile.apk` をタップしてインストール
+   （「提供元不明のアプリ」の許可が必要）
 
 ## 初回設定
 1. アプリ「QCY ANC タイル」を開く
