@@ -19,12 +19,19 @@ QCY MeloBuds 系イヤホンのノイズコントロールを、Android の通�
 3. ▶ Run
 
 ### B. GitHub Actions（PC に何も入れずに APK を作る）
-1. このフォルダを自分の GitHub リポジトリ（非公開で OK）に push
-2. Actions タブの「Build APK」が自動で走る（2〜4 分）
-3. ビルドが終わると、リポジトリの **Releases → 最新ビルド** に `qcy-anc-tile.apk` が置かれる
-   （URL は常に `https://github.com/<ユーザー名>/qcy-anc-tile/releases/latest`）
-4. スマホのブラウザで GitHub にログインした状態でその URL を開き、`qcy-anc-tile.apk` をタップしてインストール
-   （「提供元不明のアプリ」の許可が必要）
+1. main に push すると Actions の「Build APK」が自動で走る（2〜3 分）
+2. 完了すると **Releases → 最新ビルド** に `qcy-anc-tile.apk` と `version.txt` が置かれる
+   （URL は常に https://github.com/aksizuIBIS/qcy-anc-tile/releases/latest ）
+
+署名鍵は `signing/release.jks`（パスワードで暗号化済み）。パスワードはリポジトリのシークレット
+`SIGNING_PASSWORD` に登録してある。未登録だとビルドは最初のステップで止まる。
+鍵が毎回同じなので、新しい版を上書きインストールできる。
+
+## インストールと更新
+- **初回:** スマホのブラウザで上の Releases を開き、`qcy-anc-tile.apk` をタップしてインストール
+  （「提供元不明のアプリ」の許可が必要）
+- **2 回目以降:** アプリを開くと自動で新しい版を確認し、あれば一番上に「更新する」ボタンが出る。押すだけで入れ替わる
+  （初回だけ「この提供元のアプリを許可」をオンにする。Android の仕様で、最後に確認画面が出ることがある）
 
 ## 初回設定
 1. アプリ「QCY ANC タイル」を開く

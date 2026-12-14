@@ -4,10 +4,14 @@ import android.app.Activity
 import android.app.StatusBarManager
 import android.bluetooth.BluetoothManager
 import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
 import android.graphics.Typeface
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
@@ -17,6 +21,7 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.local.qcyanc.ble.QcyScanner
 import dev.local.qcyanc.protocol.AncKind
+import dev.local.qcyanc.update.Updater
 import dev.local.qcyanc.tile.AncOnTileService
 import dev.local.qcyanc.tile.AncTileService
 import dev.local.qcyanc.tile.BaseAncTileService
@@ -39,6 +44,8 @@ class MainActivity : Activity() {
     /** イヤホン登録前は押せない動作確認ボタン。 */
     private val testButtons = ArrayList<Button>()
     private var scanning = false
+    private lateinit var updateText: TextView
+    private lateinit var updateButton: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,7 +68,16 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
-        statusText = TextView(this).apply { textSize = 15f }
+        // アップデート (新しい版があるときだけボタンが出る)
+        updateText = TextView(this).apply { textSize = 13f }
+        root.addView(updateText)
+        updateButton = button("更新する") { onUpdateClicked() }.apply { visibility = View.GONE }
+        root.addView(updateButton)
+
+        statusText = TextView(this).apply {
+            textSize = 15f
+            setPadding(0, dp(8), 0, 0)
+        }
         root.addView(statusText)
 
         section("1. 権限")
@@ -132,11 +148,13 @@ class MainActivity : Activity() {
 
         scope.launch { AncController.ui.collect { renderStatus() } }
         scope.launch { AncController.logs.collect { logText.text = it.joinToString("\n") } }
+        scope.launch { Updater.state.collect { renderUpdate(it) } }
     }
 
     override fun onResume() {
         super.onResume()
         renderStatus()
+        scope.launch { Updater.check(this@MainActivity) }
     }
 
     override fun onDestroy() {
@@ -219,6 +237,36 @@ class MainActivity : Activity() {
         ) { result ->
             if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) toast("タイルは追加済みです")
         }
+    }
+
+    private fun renderUpdate(s: Updater.State) {
+        val version = "バージョン ${Updater.versionName(this)}"
+        updateText.text = when (s) {
+            Updater.State.Idle -> version
+            Updater.State.Checking -> "$version (更新を確認中…)"
+            is Updater.State.UpToDate -> "$version (最新です)"
+            is Updater.State.Available -> "$version → 新しい版 1.${s.latest} があります"
+            is Updater.State.Downloading -> "ダウンロード中… ${s.percent}%"
+            Updater.State.Installing -> "インストール中…"
+            is Updater.State.Failed -> "$version\n${s.message}"
+        }
+        updateButton.visibility = if (s is Updater.State.Available || s is Updater.State.Failed) View.VISIBLE else View.GONE
+        updateButton.text = if (s is Updater.State.Available) "更新する (1.${s.latest})" else "もう一度確認する"
+    }
+
+    private fun onUpdateClicked() {
+        val s = Updater.state.value
+        if (s !is Updater.State.Available) {
+            scope.launch { Updater.check(this@MainActivity) }
+            return
+        }
+        // 初回だけ「このアプリからのインストールを許可」が必要
+        if (!packageManager.canRequestPackageInstalls()) {
+            toast("「この提供元のアプリを許可」をオンにして戻り、もう一度「更新する」を押してください")
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+        scope.launch { Updater.downloadAndInstall(this@MainActivity) }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

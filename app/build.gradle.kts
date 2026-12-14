@@ -3,6 +3,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// CI では実行番号をバージョンにする (アプリ内アップデートはこの数字で新旧を比べる)
+val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+// 固定の署名鍵 (signing/release.jks、パスワードで暗号化済み)。パスワードは Actions のシークレット。
+// これが無い手元ビルドはデバッグ鍵で署名する (その APK は CI 版の上には上書きできない)。
+val signingPassword = System.getenv("SIGNING_PASSWORD")?.takeIf { it.isNotEmpty() }
+
 android {
     namespace = "dev.local.qcyanc"
     compileSdk = 35
@@ -11,15 +17,26 @@ android {
         applicationId = "dev.local.qcyanc"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = runNumber
+        versionName = "1.$runNumber"
+    }
+
+    signingConfigs {
+        if (signingPassword != null) {
+            create("fixed") {
+                storeFile = rootProject.file("signing/release.jks")
+                storeType = "pkcs12"
+                storePassword = signingPassword
+                keyAlias = "qcyanc"
+                keyPassword = signingPassword
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // 個人用なので release もデバッグ鍵で署名して、そのままインストールできるようにする
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("fixed") ?: signingConfigs.getByName("debug")
         }
     }
 
