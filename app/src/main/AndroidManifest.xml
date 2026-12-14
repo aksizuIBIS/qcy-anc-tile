@@ -38,11 +38,57 @@
             </intent-filter>
         </activity>
 
+        <!-- ノーマルに切替 -->
+        <service
+            android:name=".tile.NormalTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_normal"
+            android:label="@string/tile_normal"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="false" />
+        </service>
+
+        <!-- ANC に切替 -->
+        <service
+            android:name=".tile.AncOnTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_anc"
+            android:label="@string/tile_anc"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="false" />
+        </service>
+
+        <!-- 外音取り込みに切替 -->
+        <service
+            android:name=".tile.TransparencyTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_transparency"
+            android:label="@string/tile_transparency"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="false" />
+        </service>
+
+        <!-- タップごとに順に切替 -->
         <service
             android:name=".tile.AncTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile_anc"
-            android:label="@string/tile_label"
+            android:label="@string/tile_cycle"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

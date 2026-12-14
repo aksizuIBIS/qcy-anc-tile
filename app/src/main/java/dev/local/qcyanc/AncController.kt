@@ -3,13 +3,11 @@ package dev.local.qcyanc
 import android.Manifest
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.SystemClock
-import android.service.quicksettings.TileService
 import android.util.Log
 import dev.local.qcyanc.ble.GattException
 import dev.local.qcyanc.ble.QcyGattClient
@@ -18,7 +16,7 @@ import dev.local.qcyanc.protocol.AncKind
 import dev.local.qcyanc.protocol.AncState
 import dev.local.qcyanc.protocol.QcyEvent
 import dev.local.qcyanc.protocol.StandardProtocol
-import dev.local.qcyanc.tile.AncTileService
+import dev.local.qcyanc.tile.BaseAncTileService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +53,9 @@ object AncController {
 
     private const val TAG = "QcyAnc"
     private const val MIN_SET_INTERVAL_MS = 1_600L   // ファームは約 1.5 秒以内の連続変更を捨てる
-    private const val SET_TIMEOUT_MS = 8_000L        // Adaptive は適用完了まで 6.5 秒ほどかかる
+    private const val ECHO_TIMEOUT_MS = 2_000L       // 変更のエコーは通常 0.5 秒以内に返る
+    private const val RESULT_TIMEOUT_MS = 7_000L     // 適用完了 (0x28) まで: 外音取り込み ~3 秒、Adaptive ~6.5 秒
+    private const val AFTER_RESULT_GAP_MS = 300L     // 0x28 を受けてから次を送るまでの余裕
     private const val IDLE_DISCONNECT_MS = 30_000L   // 連打に備えて少しの間つないだままにする
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -74,6 +74,8 @@ object AncController {
     private var idleJob: Job? = null
     private var cachedDevice: BluetoothDevice? = null
     private var lastSetAt = 0L
+    /** 送った変更の適用完了 (0x28) 待ち。値は送信時刻。イヤホンは完了まで次の変更を受け付けない。 */
+    private val awaitingResult = MutableStateFlow<Long?>(null)
 
     /** 切替先。worker が到達したら null に戻す。 */
     private var goal: AncKind? = null
@@ -87,9 +89,7 @@ object AncController {
         prefs = Prefs(app)
         _ui.value = UiState(current = prefs.lastState)
         scope.launch {
-            ui.collect {
-                runCatching { TileService.requestListeningState(app, ComponentName(app, AncTileService::class.java)) }
-            }
+            ui.collect { BaseAncTileService.requestUpdateAll(app) }
         }
     }
 
@@ -183,29 +183,61 @@ object AncController {
     private suspend fun apply(c: QcyGattClient, kind: AncKind) {
         val proto = c.protocol ?: throw GattException("未接続です")
         var target = prefs.preset(kind)
-        repeat(2) { attempt ->
-            val wait = lastSetAt + MIN_SET_INTERVAL_MS - SystemClock.elapsedRealtime()
-            if (wait > 0) delay(wait)
-            log("${kind.label} に切替: $target")
-            val ev = awaitEvent(c, SET_TIMEOUT_MS, { it is QcyEvent.Anc || it is QcyEvent.AncApplied }) {
+        var resent = false
+        var fellBack = false
+        while (true) {
+            waitUntilReady()
+            log("${kind.label} に切替: $target${if (resent) " (再送)" else ""}")
+            awaitingResult.value = SystemClock.elapsedRealtime()
+            // 応答として扱うのはエコー (0x17) だけ。0x28 は前の変更の遅れた完了通知のことがある。
+            val echo = awaitEvent(c, ECHO_TIMEOUT_MS, { it is QcyEvent.Anc }) {
                 c.send(proto.setAnc(target))
-            }
+            } as QcyEvent.Anc?
             lastSetAt = SystemClock.elapsedRealtime()
-            val after = when (ev) {
-                is QcyEvent.Anc -> ev.state
-                else -> query(c) // 適用通知だけ / 無応答なら読み直して確認
+            val after: AncState?
+            if (echo != null) {
+                if (echo.state.kind == kind) return // 成功。適用完了 (0x28) は次の送信前に待つ
+                after = echo.state
+            } else {
+                awaitingResult.value = null // 無視された変更の完了通知は来ない
+                if (!resent) {
+                    log("エコーなし → 1 回だけ再送します")
+                    resent = true
+                    continue
+                }
+                after = query(c)
+                if (after?.kind == kind) return
             }
-            if (after?.kind == kind) return
             // ANC のシーン値が機種に合わない場合に 1 度だけ別の値で試す
-            if (attempt == 0 && kind == AncKind.ANC && target != AncState.ANC_FALLBACK) {
+            if (kind == AncKind.ANC && !fellBack && target != AncState.ANC_FALLBACK) {
                 log("ANC 値 $target が受け付けられなかったので ${AncState.ANC_FALLBACK} で再試行")
                 target = AncState.ANC_FALLBACK
-            } else {
-                throw GattException(
-                    if (after == null) "イヤホンが応答しません" else "切り替わりませんでした (現在: ${after.kind.label})"
-                )
+                fellBack = true
+                resent = false
+                continue
             }
+            throw GattException(
+                if (after == null) "イヤホンが応答しません" else "切り替わりませんでした (現在: ${after.kind.label})"
+            )
         }
+    }
+
+    /** 前の変更の適用完了 (0x28) を待つ。届かなければ最低間隔だけ空ける。 */
+    private suspend fun waitUntilReady() {
+        val since = awaitingResult.value
+        if (since != null) {
+            val remaining = since + RESULT_TIMEOUT_MS - SystemClock.elapsedRealtime()
+            val done = remaining > 0 &&
+                withTimeoutOrNull(remaining) { awaitingResult.first { it == null } } != null
+            if (done) {
+                delay(AFTER_RESULT_GAP_MS)
+                return
+            }
+            log("前の変更の適用完了が届かないまま続行します")
+            awaitingResult.value = null
+        }
+        val wait = lastSetAt + MIN_SET_INTERVAL_MS - SystemClock.elapsedRealtime()
+        if (wait > 0) delay(wait)
     }
 
     /** 現在の ANC 状態を問い合わせる。分からなければ null。 */
@@ -237,6 +269,7 @@ object AncController {
         val address = prefs.deviceAddress ?: throw GattException("アプリを開いてイヤホンを選んでください")
 
         client?.close()
+        awaitingResult.value = null
         val c = QcyGattClient(app, ::log) {
             scope.launch { _ui.update { it.copy(connected = false) } }
         }
@@ -250,7 +283,10 @@ object AncController {
                         prefs.learn(ev.state)
                         _ui.update { it.copy(current = ev.state) }
                     }
-                    is QcyEvent.AncApplied -> log("適用完了 ok=${ev.ok}")
+                    is QcyEvent.AncApplied -> {
+                        log("適用完了 ok=${ev.ok}")
+                        awaitingResult.value = null
+                    }
                     is QcyEvent.Other -> Unit
                 }
             }
@@ -283,6 +319,7 @@ object AncController {
         eventJob?.cancel()
         client?.close()
         client = null
+        awaitingResult.value = null
         if (::app.isInitialized) _ui.update { it.copy(connected = false) }
     }
 

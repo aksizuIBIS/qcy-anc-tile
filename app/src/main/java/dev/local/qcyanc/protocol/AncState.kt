@@ -4,7 +4,7 @@ package dev.local.qcyanc.protocol
 enum class AncKind(val label: String) {
     ANC("ANC"),
     TRANSPARENCY("外音取り込み"),
-    NORMAL("ノイキャンオフ");
+    NORMAL("ノーマル");
 
     fun next(): AncKind = when (this) {
         ANC -> TRANSPARENCY

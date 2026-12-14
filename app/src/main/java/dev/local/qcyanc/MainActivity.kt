@@ -17,7 +17,11 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.local.qcyanc.ble.QcyScanner
 import dev.local.qcyanc.protocol.AncKind
+import dev.local.qcyanc.tile.AncOnTileService
 import dev.local.qcyanc.tile.AncTileService
+import dev.local.qcyanc.tile.BaseAncTileService
+import dev.local.qcyanc.tile.NormalTileService
+import dev.local.qcyanc.tile.TransparencyTileService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,6 +36,8 @@ class MainActivity : Activity() {
     private lateinit var scanButton: Button
     private lateinit var foundList: LinearLayout
     private lateinit var logText: TextView
+    /** イヤホン登録前は押せない動作確認ボタン。 */
+    private val testButtons = ArrayList<Button>()
     private var scanning = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -75,21 +81,38 @@ class MainActivity : Activity() {
 
         section("3. タイルを追加")
         root.addView(TextView(this).apply {
-            text = "通知パネルを下まで引き出し、鉛筆 (編集) ボタンから「ANC」タイルをドラッグして追加します。"
+            text = "「ノーマル」「ANC」「外音取り込み」の 3 つのタイルを追加すると、押したモードに直接切り替わります。" +
+                "通知パネルの鉛筆 (編集) ボタンからドラッグしても追加できます。" +
+                "1 つのタイルで順に切り替えたい場合は「ANC 順に切替」タイルを使います。"
         })
         if (Build.VERSION.SDK_INT >= 33) {
-            root.addView(button("クイック設定にタイルを追加") { requestAddTile() })
+            val tiles = listOf(
+                Triple(NormalTileService::class.java, AncKind.NORMAL, "ノーマル"),
+                Triple(AncOnTileService::class.java, AncKind.ANC, "ANC"),
+                Triple(TransparencyTileService::class.java, AncKind.TRANSPARENCY, "外音取り込み"),
+            )
+            val tileRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((cls, k, label) in tiles) {
+                tileRow.addView(
+                    button("＋$label") { requestAddTile(cls, label, BaseAncTileService.iconFor(k)) },
+                    LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
+                )
+            }
+            root.addView(tileRow)
+            root.addView(button("＋ANC 順に切替 (1 タイル)") {
+                requestAddTile(AncTileService::class.java, "ANC 順に切替", R.drawable.ic_tile_anc)
+            })
         }
 
         section("動作確認")
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for (k in AncKind.entries) {
-            row.addView(button(k.label) { AncController.select(this, k) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            row.addView(button(k.label) { AncController.select(this, k) }.also { testButtons += it }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }
         root.addView(row)
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(button("次へ (タイルと同じ)") { AncController.cycle(this) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        row2.addView(button("状態を読む") { AncController.refresh(this) }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row2.addView(button("次へ (タイルと同じ)") { AncController.cycle(this) }.also { testButtons += it }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        row2.addView(button("状態を読む") { AncController.refresh(this) }.also { testButtons += it }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         root.addView(row2)
         root.addView(button("切断") { AncController.disconnect() })
 
@@ -133,6 +156,8 @@ class MainActivity : Activity() {
         permButton.isEnabled = missing.isNotEmpty()
         permButton.text = if (missing.isEmpty()) "権限: 許可済み" else "Bluetooth の権限を許可"
         scanButton.isEnabled = missing.isEmpty() && !scanning
+        val usable = missing.isEmpty() && p.deviceAddress != null
+        testButtons.forEach { it.isEnabled = usable }
         statusText.text = buildString {
             append("イヤホン: ")
             append(p.deviceAddress?.let { "${p.deviceName ?: "名前なし"} ($it)" } ?: "未選択")
@@ -183,13 +208,13 @@ class MainActivity : Activity() {
         })
     }
 
-    private fun requestAddTile() {
+    private fun requestAddTile(cls: Class<*>, label: String, icon: Int) {
         if (Build.VERSION.SDK_INT < 33) return
         val sbm = getSystemService(StatusBarManager::class.java) ?: return
         sbm.requestAddTileService(
-            ComponentName(this, AncTileService::class.java),
-            "ANC",
-            Icon.createWithResource(this, R.drawable.ic_tile_anc),
+            ComponentName(this, cls),
+            label,
+            Icon.createWithResource(this, icon),
             mainExecutor,
         ) { result ->
             if (result == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) toast("タイルは追加済みです")

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">QCY ANC タイル</string>
-    <string name="tile_label">ANC</string>
+    <string name="tile_normal">ノーマル</string>
+    <string name="tile_anc">ANC</string>
+    <string name="tile_transparency">外音取り込み</string>
+    <string name="tile_cycle">ANC 順に切替</string>
 </resources>
